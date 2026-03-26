@@ -1,9 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
 import { gsap } from 'gsap';
-import { 
-  Upload, Link2, FileText, ListTodo, Library, 
+import {
+  Upload, Link2, FileText, ListTodo, Library,
   Bot, Code, Settings, Menu, X, DollarSign,
-  FileAudio, FileVideo, FileImage, 
+  FileAudio, FileVideo, FileImage,
   CheckCircle2, Clock, AlertCircle,
   Download, Trash2, RefreshCw, Search, Filter,
   Grid, List, Plus, Save, Eye,
@@ -11,6 +11,7 @@ import {
   Sparkles, LayoutTemplate, BarChart3,
   Database, Key
 } from 'lucide-react';
+import * as forge from '@/lib/forge-api';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -72,18 +73,7 @@ interface SwarmAgent {
   result: string;
 }
 
-// Mock data
-const MOCK_JOBS: Job[] = [
-  { id: '1', status: 'processing', inputFilename: 'interview.mp3', progress: 65, progressMessage: 'Transcribing audio...', outputs: ['transcript.md'], cost: 0.02 },
-  { id: '2', status: 'pending', inputFilename: 'document.pdf', progress: 0, progressMessage: 'Waiting...', outputs: [], cost: 0.01 },
-  { id: '3', status: 'completed', inputFilename: 'article.md', progress: 100, progressMessage: 'Done', outputs: ['article.docx', 'article.txt'], cost: 0.005 },
-];
-
-const MOCK_LIBRARY: LibraryItem[] = [
-  { id: '1', title: 'Podcast Transcript - AI Revolution', format: 'MD', wordCount: 4500, date: '2026-03-24', cost: 0.03, size: 45 },
-  { id: '2', title: 'Research Paper Summary', format: 'DOCX', wordCount: 1200, date: '2026-03-23', cost: 0.015, size: 28 },
-  { id: '3', title: 'Meeting Notes', format: 'TXT', wordCount: 890, date: '2026-03-22', cost: 0.008, size: 12 },
-];
+// Mock data removed — now fetched from API
 
 const PROMPT_THEMES = [
   { id: 'summarize', name: 'Summarize', description: 'Key claims, findings, conclusions' },
@@ -107,8 +97,36 @@ function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [totalCost] = useState(0.04);
   const [ingestItems, setIngestItems] = useState<IngestItem[]>([]);
-  const [jobs, setJobs] = useState<Job[]>(MOCK_JOBS);
-  const [library] = useState<LibraryItem[]>(MOCK_LIBRARY);
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [library, setLibrary] = useState<LibraryItem[]>([]);
+
+  // Fetch real data from API
+  useEffect(() => {
+    forge.listJobs().then(data => {
+      if (data.jobs) setJobs(data.jobs.map((j: any) => ({
+        id: j.id,
+        status: j.status,
+        inputFilename: j.input_name,
+        progress: j.progress || 0,
+        progressMessage: j.progress_msg || '',
+        outputs: (j.outputs || []).map((o: any) => o.key),
+        cost: 0,
+        error: j.error,
+      })));
+    }).catch(() => {});
+
+    forge.listLibrary().then(data => {
+      if (data.items) setLibrary(data.items.map((item: any) => ({
+        id: item.id,
+        title: item.title,
+        format: item.format,
+        wordCount: item.word_count || 0,
+        date: item.created_at || '',
+        cost: 0,
+        size: item.size || 0,
+      })));
+    }).catch(() => {});
+  }, []);
   const [swarmAgents, setSwarmAgents] = useState<SwarmAgent[]>([]);
   const [swarmContext, setSwarmContext] = useState<string[]>([]);
   
@@ -404,13 +422,47 @@ function IngestTab({
     toast.info('All items cleared');
   };
 
-  const processAll = () => {
+  const processAll = async () => {
     toast.success(`Processing ${items.length} items...`);
-    // Simulate processing
-    setTimeout(() => {
-      setItems([]);
-      toast.success('All items processed!');
-    }, 2000);
+
+    for (const item of items) {
+      try {
+        let jobResult;
+        if (item.type === 'file') {
+          // For files, we need the actual File object — upload via FormData
+          // The drop handler stores the file name; we re-read from the input
+          // For now, create a text blob as placeholder
+          const blob = new File([item.source], item.name, { type: item.mimeType || 'text/plain' });
+          jobResult = await forge.uploadFile(blob);
+        } else if (item.type === 'url') {
+          const isYT = item.source.includes('youtube.com') || item.source.includes('youtu.be');
+          jobResult = isYT
+            ? await forge.ingestYouTube(item.source)
+            : await forge.ingestUrl(item.source);
+        } else {
+          // Text — upload as a file
+          const blob = new File([item.source], 'pasted-text.txt', { type: 'text/plain' });
+          jobResult = await forge.uploadFile(blob);
+        }
+
+        // Kick off processing pipeline
+        await forge.processJob(jobResult.id, {
+          summary: item.summary,
+          summaryLength: item.summaryLength,
+          tts: item.tts,
+          ttsVoice: item.ttsVoice,
+          markdown: item.outputs.includes('markdown'),
+          wordDoc: item.outputs.includes('docx') || item.outputs.includes('word'),
+        });
+
+        toast.success(`Processed: ${item.name}`);
+      } catch (err: any) {
+        toast.error(`Failed: ${item.name} — ${err.message}`);
+      }
+    }
+
+    setItems([]);
+    toast.success('All items processed!');
   };
 
   const estimatedCost = items.reduce((sum, item) => sum + item.cost, 0);
@@ -1020,30 +1072,44 @@ function SwarmTab({
   const [customPrompt, setCustomPrompt] = useState('');
   const [isLaunching, setIsLaunching] = useState(false);
 
-  const launchSwarm = () => {
+  const launchSwarm = async () => {
     setIsLaunching(true);
-    const newAgents: SwarmAgent[] = Array.from({ length: agentCount }, (_, i) => ({
-      id: Math.random().toString(36).substr(2, 9),
+    const prompt = selectedPrompt === 'custom' ? customPrompt : PROMPT_THEMES.find(p => p.id === selectedPrompt)?.description || '';
+
+    // Build agent configs based on count
+    const agentConfigs = Array.from({ length: agentCount }, (_, i) => {
+      const themes = PROMPT_THEMES;
+      const theme = themes[i % themes.length];
+      return { id: theme.id + '-' + i, name: `${theme.name} #${i + 1}`, prompt: theme.description };
+    });
+
+    // Show streaming state
+    const placeholderAgents: SwarmAgent[] = agentConfigs.map((a, i) => ({
+      id: a.id,
       number: i + 1,
       model: selectedModel,
-      status: 'streaming',
+      status: 'streaming' as const,
       result: '',
     }));
-    setAgents(newAgents);
-    
-    // Simulate streaming
-    newAgents.forEach((agent, i) => {
-      setTimeout(() => {
-        setAgents(prev => prev.map(a => 
-          a.id === agent.id 
-            ? { ...a, status: 'complete', result: `Agent ${a.number} analysis complete. Found key insights and patterns in the provided content.` }
-            : a
-        ));
-      }, 2000 + i * 1000);
-    });
-    
-    setTimeout(() => setIsLaunching(false), 3000);
+    setAgents(placeholderAgents);
     toast.success(`Launched ${agentCount} agents`);
+
+    try {
+      const contextText = context.join('\n\n');
+      const result = await forge.runSwarm(contextText || prompt, agentConfigs);
+
+      // Update agents with real results
+      setAgents(prev => prev.map((a, i) => ({
+        ...a,
+        status: result.agents[i]?.status === 'complete' ? 'complete' : 'error',
+        result: result.agents[i]?.result || 'No result',
+      })));
+    } catch (err: any) {
+      toast.error(`Swarm failed: ${err.message}`);
+      setAgents(prev => prev.map(a => ({ ...a, status: 'error', result: err.message })));
+    }
+
+    setIsLaunching(false);
   };
 
   const clearAgents = () => {

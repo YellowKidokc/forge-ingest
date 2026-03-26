@@ -1,0 +1,30 @@
+name = "forge-api"
+main = "worker/index.js"
+compatibility_date = "2024-12-01"
+
+# Serve the frontend from dist/
+# [site]
+# bucket = "./dist"
+
+# R2 Storage
+[[r2_buckets]]
+binding = "FORGE_BUCKET"
+bucket_name = "forge-storage"
+
+# D1 Database
+[[d1_databases]]
+binding = "FORGE_DB"
+database_name = "forge-db"
+database_id = "401b584a-2f3d-467d-8c37-79953267d4f8"
+
+# Workers AI
+[ai]
+binding = "AI"
+
+# Secrets (set via: npx wrangler secret put ANTHROPIC_API_KEY)
+# ANTHROPIC_API_KEY
+# OPENAI_API_KEY
+
+# Cron trigger for async job processing
+[triggers]
+crons = ["*/5 * * * *"]
